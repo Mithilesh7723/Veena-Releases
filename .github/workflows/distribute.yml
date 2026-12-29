@@ -1,0 +1,41 @@
+name: Publish signed Veena APK
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency: veena-distribution
+jobs:
+  distribute:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Verify signed APK from the original stable release
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          apk="Veena-$TAG-release.apk"
+          for file in "$apk" "$apk.sha256"; do
+            curl --retry 3 -fsSL "https://github.com/Mithilesh7723/Veena/releases/download/$TAG/$file" -o "$file"
+          done
+          test "$(cat "$apk.sha256")" = "$(sha256sum "$apk")"
+          export PATH="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1):$PATH"
+          cert=$(apksigner verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/ {print $NF}')
+          test "$cert" = 1b99c223b383a46144886bd2d45302f3e7227b31d185c9864b48ddcb6071babe
+          aapt dump badging "$apk" > badging.txt
+          head -1 badging.txt | grep -F "package: name='com.veena.music'" | grep -F "versionName='${TAG#v}'"
+      - name: Publish only APK and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -eu
+          apk="Veena-$TAG-release.apk"
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "Veena $TAG" --notes "Signed Android update for [Veena](https://veena.horizonflare.in)." "$apk" "$apk.sha256"
